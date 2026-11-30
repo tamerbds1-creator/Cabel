@@ -26,7 +26,8 @@
         if (!FAMILY.test(cell)) continue;
         for (let j = i + 1; j < row.length; j++) {
           const n = toNum(row[j]);
-          if (n !== null) { out.push({ item: cell, qty: n }); break; }
+          // الكمية ممكن تيجي بالسالب (عجز)، فبناخدها من غير الإشارة. الصفر بيتجاهل.
+          if (n !== null) { const q = Math.round(Math.abs(n) * 1000) / 1000; if (q > 0) out.push({ item: cell, qty: q }); break; }
         }
         break;
       }
@@ -61,14 +62,14 @@
         l.push({
           'الوقت': new Date(b.created_at),
           'النوع': b.kind === 'cancel' ? 'إلغاء' : 'أخذ',
-          'المنفذ': b.user_name, 'الصنف': line.item, 'اللوكيشن': line.location, 'الكمية': +line.qty,
+          'المنفذ': b.user_name || '', 'الصنف': line.item, 'اللوكيشن': line.location, 'الكمية': +line.qty,
           'اتلغت؟': b.cancelled_by_batch ? 'أيوه' : '',
           'ألغاها': b.cancelled_by_name || '',
         });
       }
     }
     const ws2 = XLSX.utils.json_to_sheet(l.length ? l : [{ 'الوقت': 'مفيش عمليات' }], { dateNF: 'yyyy-mm-dd hh:mm' });
-    ws2['!cols'] = [{ wch: 20 }, { wch: 8 }, { wch: 14 }, { wch: 18 }, { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 14 }];
+    ws2['!cols'] = [{ wch: 18 }, { wch: 8 }, { wch: 14 }, { wch: 18 }, { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 14 }];
     XLSX.utils.book_append_sheet(wb, ws2, 'سجل العمليات');
 
     const safe = (visit.name + ' ' + visit.visit_date).replace(/[\\/:*?"<>|]/g, '-');
