@@ -139,3 +139,11 @@ label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
 .sheet-body p { margin: 4px 0; }
 .sheet .row .btn { flex: 1; }
 @media (min-width: 600px) { .modal { align-items: center; } .sheet { border-radius: 18px; } }
+
+/* كود الصنف زي ما هو في الشيت بالمسافات */
+.code { white-space: pre-wrap; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: .92em; letter-spacing: -.01em; }
+.tr .item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tr .item .code { white-space: pre; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.tr { grid-template-columns: 2.4fr 1fr 1fr 1fr; }
+.stop.low { opacity: .75; }
+.stop.low .num { background: var(--line); color: var(--muted); }

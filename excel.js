@@ -48,12 +48,13 @@
 
   const STATUS = { pending: 'لم يبدأ', partial: 'جزئي', complete: 'مكتمل', over: 'زيادة', removed: 'اتشال من الشيت' };
 
-  function exportVisit(visit, summary, log) {
+  function exportVisit(visit, summary, log, labels = {}) {
+    const L = c => labels[c] || c;
     const wb = XLSX.utils.book_new();
     wb.Workbook = { Views: [{ RTL: true }] };
 
     const s = summary.map(r => ({
-      'الصنف': r.item, 'المطلوب': +r.required, 'المحضّر': +r.prepared,
+      'الصنف': L(r.item), 'المطلوب': +r.required, 'المحضّر': +r.prepared,
       'الناقص': +r.remaining, 'الزيادة': +r.over, 'الحالة': STATUS[r.status] || r.status,
     }));
     const ws1 = XLSX.utils.json_to_sheet(s);
@@ -66,7 +67,7 @@
         l.push({
           'الوقت': new Date(b.created_at),
           'النوع': b.kind === 'cancel' ? 'إلغاء' : 'أخذ',
-          'المنفذ': b.user_name || '', 'الصنف': line.item, 'اللوكيشن': line.location, 'الكمية': +line.qty,
+          'المنفذ': b.user_name || '', 'الصنف': L(line.item), 'اللوكيشن': line.location, 'الكمية': +line.qty,
           'اتلغت؟': b.cancelled_by_batch ? 'أيوه' : '',
           'ألغاها': b.cancelled_by_name || '',
         });

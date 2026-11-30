@@ -7,7 +7,7 @@
   window.sb = sb;
 
   const $app = document.getElementById('app');
-  const state = { locq: '', session: null, profile: null, online: navigator.onLine, channel: null, channelVisit: null };
+  const state = { locq: '', routeFilter: 'priority', labels: {}, labelsLoaded: false, session: null, profile: null, online: navigator.onLine, channel: null, channelVisit: null };
 
   // ------------------------------------------------------------------ helpers
   const ERR = {
@@ -78,6 +78,37 @@
   async function rpc(name, args) {
     if (!state.online) throw new Error('Failed to fetch');
     return q(sb.rpc(name, args));
+  }
+
+  // بيجيب كل الصفوف على دفعات (السيرفر بيرجّع 1000 صف بالكتير في المرة)
+  async function fetchAll(make) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const d = await q(make().range(from, from + 999));
+      out.push(...d);
+      if (d.length < 1000) return out;
+    }
+  }
+
+  // أسماء الأصناف زي ما هي مكتوبة في الشيت (بالمسافات). الكود الموحّد بيفضل للمطابقة بس.
+  const normCode = t => String(t ?? '').replace(/\s+/g, '').toUpperCase();
+  async function loadLabels(force) {
+    if (state.labelsLoaded && !force) return;
+    try {
+      const r = await cached('labels', () => fetchAll(() => sb.from('item_labels').select('*').order('code')));
+      state.labels = Object.fromEntries(r.data.map(x => [x.code, x.label]));
+    } catch (_) { /* لو جدول الأسماء لسه متعملش، نعرض الكود عادي */ }
+    state.labelsLoaded = true;
+  }
+  const lbl = code => state.labels[code] || code;
+  const codeHtml = code => `<span class="code" dir="ltr">${esc(lbl(code))}</span>`;
+  async function saveLabels(names) {
+    const uniq = [...new Set(names.map(n => String(n).trim()).filter(Boolean))];
+    if (!uniq.length) return;
+    try {
+      await rpc('save_labels', { p_rows: uniq });
+      uniq.forEach(n => (state.labels[normCode(n)] = n));
+    } catch (e) { console.warn('save_labels failed (run 002_item_labels.sql?)', e); }
   }
 
   // بيجيب البيانات ويحفظ نسخة؛ لو مفيش نت يرجّع آخر نسخة محفوظة
@@ -202,7 +233,7 @@
 
   async function renderVisit(id, tab) {
     ensureChannel(id);
-    const visit = await loadVisit(id);
+    const [visit] = await Promise.all([loadVisit(id), loadLabels()]);
     const tabs = TABS.filter(([k]) => k !== 'admin' || isAdmin());
     tab = tabs.some(([k]) => k === tab) ? tab : 'route';
     const closed = visit.status !== 'open';
@@ -219,25 +250,50 @@
   }
 
   async function routeTab(visit) {
-    const [{ data: stops, stale }, { data: sum }] = await Promise.all([
-      cached('route:' + visit.id, () => q(sb.from('v_route').select('*').eq('visit_id', visit.id).order('stop_no'))),
+    const [{ data: plan, stale }, { data: sum }] = await Promise.all([
+      cached('planall:' + visit.id, () => fetchAll(() => sb.from('v_plan').select('*').eq('visit_id', visit.id).order('location').order('item'))),
       cached('prep:' + visit.id, () => q(sb.from('v_prep_summary').select('*').eq('visit_id', visit.id))),
     ]);
     const req = sum.reduce((a, r) => a + +r.required, 0);
     const prep = sum.reduce((a, r) => a + Math.min(+r.prepared, +r.required), 0);
     const pct = req ? Math.round((prep / req) * 100) : 0;
-    if (!stops.length) return `<p class="muted">لسه مفيش خطة — ${isAdmin() ? 'استورد الشيتين من تبويب «إدارة»' : 'المسؤول لسه مستوردش الشيتات'}.</p>`;
+    if (!plan.length) return `<p class="muted">لسه مفيش خطة — ${isAdmin() ? 'استورد الشيتين من تبويب «إدارة»' : 'المسؤول لسه مستوردش الشيتات'}.</p>`;
+
+    // تجميع حسب اللوكيشن
+    const by = new Map();
+    for (const r of plan) {
+      const g = by.get(r.location) || { location: r.location, available: 0, planned: 0, taken: 0, to_take: 0, items: 0, items_planned: 0, items_done: 0 };
+      g.available += +r.available; g.planned += +r.planned; g.taken += +r.taken; g.to_take += +r.to_take; g.items++;
+      if (+r.planned > 0) g.items_planned++;
+      if (r.done) g.items_done++;
+      by.set(r.location, g);
+    }
+    const all = [...by.values()];
+    const priority = all.filter(g => g.planned > 0 || g.taken > 0).sort((a, b) => b.planned - a.planned || a.location.localeCompare(b.location));
+    priority.forEach((g, i) => (g.stop_no = i + 1));
+    all.sort((a, b) => b.planned - a.planned || a.location.localeCompare(b.location));
+    const f = state.routeFilter === 'all' ? 'all' : 'priority';
+    const list = f === 'all' ? all : priority;
+
     return `${stale ? '<p class="muted small">نسخة محفوظة</p>' : ''}
       <div class="card"><div class="row between"><strong>التقدم الكلي</strong><span>${pct}%</span></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="muted small">${fmt(prep)} من ${fmt(req)}</div></div>
+      <div class="chips">
+        <button class="chip ${f === 'priority' ? 'on' : ''}" data-rf="priority">أولوية عالية <b>${priority.length}</b></button>
+        <button class="chip ${f === 'all' ? 'on' : ''}" data-rf="all">الكل <b>${all.length}</b></button>
+      </div>
       <input id="locsearch" type="search" placeholder="بحث عن لوكيشن…" dir="ltr" autocomplete="off" value="${esc(state.locq || '')}">
       <p id="locnone" class="muted" hidden></p>
-      <ol class="stops">${stops.map(s => `<li data-loc="${esc(String(s.location).toLowerCase().replace(/\s+/g, ''))}"><a class="card stop ${s.done ? 'done' : ''}" href="#/v/${visit.id}/loc/${enc(s.location)}">
-        <span class="num">${s.done ? '✓' : s.stop_no}</span>
-        <div class="grow"><strong dir="ltr">${esc(s.location)}</strong>
-          <div class="muted small">${s.items_done}/${s.items_count} صنف · متبقي ${fmt(s.to_take_total)}</div></div>
-        <div class="qty">${fmt(s.planned_total)}<small>هتاخد</small></div></a></li>`).join('')}</ol>`;
+      <ol class="stops">${list.map(g => {
+        const done = g.items_planned > 0 && g.items_done >= g.items_planned;
+        const num = done ? '✓' : g.stop_no || '·';
+        return `<li data-loc="${esc(String(g.location).toLowerCase().replace(/\s+/g, ''))}"><a class="card stop ${done ? 'done' : ''} ${g.planned > 0 ? '' : 'low'}" href="#/v/${visit.id}/loc/${enc(g.location)}">
+        <span class="num">${num}</span>
+        <div class="grow"><strong dir="ltr">${esc(g.location)}</strong>
+          <div class="muted small">${g.items} صنف · متاح ${fmt(g.available)}${g.planned > 0 ? ` · متبقي ${fmt(g.to_take)}` : ''}</div></div>
+        <div class="qty">${fmt(g.planned)}<small>هتاخد</small></div></a></li>`;
+      }).join('')}</ol>`;
   }
 
   async function prepTab(visit) {
@@ -253,8 +309,8 @@
       <div class="chips">${filters.map(([k, t, n]) => `<button class="chip ${k === 'all' ? 'on' : ''}" data-f="${k}">${t} <b>${n}</b></button>`).join('')}</div>
       <div class="table" id="prep">
         <div class="tr th"><span>الصنف</span><span>مطلوب</span><span>محضّر</span><span>متبقي</span></div>
-        ${rows.map(r => `<div class="tr" data-s="${r.status}" data-i="${esc(r.item.toLowerCase())}">
-          <span dir="ltr" class="item">${esc(r.item)} <i class="dot ${r.status}" title="${Excel.STATUS[r.status]}"></i></span>
+        ${rows.map(r => `<div class="tr" data-s="${r.status}" data-i="${esc(lbl(r.item).toLowerCase())}">
+          <span class="item">${codeHtml(r.item)} <i class="dot ${r.status}" title="${Excel.STATUS[r.status]}"></i></span>
           <span>${fmt(r.required)}</span><span>${fmt(r.prepared)}</span>
           <span class="${+r.over ? 'warn' : ''}">${+r.over ? '+' + fmt(r.over) : fmt(r.remaining)}</span></div>`).join('')}
       </div>`;
@@ -272,7 +328,7 @@
         <div class="row between"><strong>${isCancel ? 'إلغاء عملية' : b.batch_location ? 'أخذ لوكيشن كامل ' + esc(b.batch_location) : 'أخذ'}</strong>
           <span class="muted small">${new Date(b.created_at).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
         <div class="muted small">${esc(b.user_name)}</div>
-        <ul class="lines">${b.lines.map(l => `<li><span dir="ltr">${esc(l.item)}</span> · <span dir="ltr">${esc(l.location)}</span> · <b>${fmt(l.qty)}</b></li>`).join('')}</ul>
+        <ul class="lines">${b.lines.map(l => `<li>${codeHtml(l.item)} · <span dir="ltr">${esc(l.location)}</span> · <b>${fmt(l.qty)}</b></li>`).join('')}</ul>
         ${cancelled ? `<div class="small warn">اتلغت بواسطة ${esc(b.cancelled_by_name)}</div>` : ''}
         ${canCancel ? `<button class="btn ghost small" data-cancel="${b.batch_id}">إلغاء العملية</button>` : ''}
       </div>`;
@@ -323,9 +379,10 @@
           document.querySelectorAll('.stops li').forEach(li => { li.hidden = !!v && !li.dataset.loc.includes(v); if (!li.hidden) shown++; });
           none.hidden = shown > 0;
           // لوكيشن مش في خط السير: نقدر نفتحه برضه ونشوف اللي فيه
-          none.innerHTML = shown ? '' : `مفيش لوكيشن في خط السير بالاسم ده. <a class="link" href="#/v/${visit.id}/loc/${enc(box.value.trim().toUpperCase())}">افتح ${esc(box.value.trim().toUpperCase())}</a>`;
+          none.innerHTML = shown ? '' : `مفيش لوكيشن بالاسم ده في القائمة. <a class="link" href="#/v/${visit.id}/loc/${enc(box.value.trim().toUpperCase())}">افتح ${esc(box.value.trim().toUpperCase())}</a>`;
         };
         box.oninput = apply;
+        document.querySelectorAll('[data-rf]').forEach(b => (b.onclick = () => { state.routeFilter = b.dataset.rf; route(true); }));
         box.onkeydown = e => {
           if (e.key !== 'Enter') return;
           const vis = [...document.querySelectorAll('.stops li:not([hidden]) a')];
@@ -375,7 +432,7 @@
           q(sb.from('v_prep_summary').select('*').eq('visit_id', visit.id).order('item')),
           q(sb.from('v_log').select('*').eq('visit_id', visit.id).order('created_at')),
         ]);
-        Excel.exportVisit(visit, summary, log);
+        Excel.exportVisit(visit, summary, log, state.labels);
       } catch (e) { toast(errMsg(e), 'error'); }
     };
 
@@ -385,7 +442,7 @@
       const short = sum.filter(r => r.status === 'pending' || r.status === 'partial');
       const over = sum.filter(r => r.status === 'over');
       const body = `<p>${sum.filter(r => r.status === 'complete').length} صنف مكتمل.</p>
-        ${short.length ? `<p class="warn">${short.length} صنف ناقص:</p><ul class="lines">${short.slice(0, 12).map(r => `<li dir="ltr">${esc(r.item)} — ${fmt(r.remaining)}</li>`).join('')}</ul>` : ''}
+        ${short.length ? `<p class="warn">${short.length} صنف ناقص:</p><ul class="lines">${short.slice(0, 12).map(r => `<li dir="ltr">${codeHtml(r.item)} — ${fmt(r.remaining)}</li>`).join('')}</ul>` : ''}
         ${over.length ? `<p class="warn">${over.length} صنف زيادة.</p>` : ''}
         <p>بعد الإنهاء محدش هيقدر يخصم أو يلغي.</p>`;
       if (!(await confirmBox('إنهاء الزيارة؟', body, 'إنهاء الزيارة', true))) return;
@@ -396,10 +453,11 @@
 
   async function importStock(visit, rows) {
     const parsed = Excel.parseStock(rows);
-    if (!parsed.length) return toast('مفيش سطور مفهومة (A كود، B لوكيشن، C كمية)', 'error');
+    if (!parsed.length) return toast('مفيش سطور مفهومة (A كود، B لوكيشن، C طول البكرة)', 'error');
     const locs = new Set(parsed.map(r => r.location.toUpperCase())).size;
-    if (!(await confirmBox('استيراد شيت اللوكيشنات', `<p>${parsed.length} سطر في ${locs} لوكيشن.</p><p>هيستبدل أي بيانات لوكيشنات قديمة في الزيارة دي (والكميات المخصصة).</p>`, 'استيراد'))) return;
+    if (!(await confirmBox('استيراد شيت اللوكيشنات', `<p>${parsed.length} بكرة في ${locs} لوكيشن.</p><p>هيستبدل أي بيانات لوكيشنات قديمة في الزيارة دي (والكميات المخصصة).</p>`, 'استيراد'))) return;
     const r = await rpc('import_stock', { p_visit: visit.id, p_rows: parsed });
+    await saveLabels(parsed.map(x => x.item));
     toast(`اتستورد: ${r.items} صنف في ${r.locations} لوكيشن`, 'ok');
     route(true);
   }
@@ -407,13 +465,14 @@
   async function importPrep(visit, rows) {
     const parsed = Excel.parsePrep(rows);
     if (!parsed.length) return toast('مفيش أصناف مفهومة في الشيت', 'error');
+    await saveLabels(parsed.map(x => x.item));
     const p = await rpc('import_prep', { p_visit: visit.id, p_rows: parsed, p_apply: false });
     const list = (arr, f) => arr.length ? `<ul class="lines">${arr.slice(0, 15).map(x => `<li dir="ltr">${f(x)}</li>`).join('')}${arr.length > 15 ? `<li>… و${arr.length - 15} كمان</li>` : ''}</ul>` : '';
     const body = `<p>${p.total} صنف في الشيت.</p>
       ${p.added.length ? `<p><b>${p.added.length}</b> صنف جديد</p>` : ''}
-      ${p.changed.length ? `<p><b>${p.changed.length}</b> صنف المطلوب بتاعه هيتغير</p>${list(p.changed, x => `${esc(x.item)}: ${fmt(x.from)} ← ${fmt(x.to)}`)}` : ''}
-      ${p.removed.length ? `<p class="warn"><b>${p.removed.length}</b> صنف مش في الشيت الجديد (اللي اتخصم منه هيفضل بعلامة «اتشال»)</p>${list(p.removed, x => esc(x.item))}` : ''}
-      ${p.over.length ? `<p class="warn"><b>${p.over.length}</b> صنف هيبقى زيادة عن المطلوب</p>${list(p.over, x => `${esc(x.item)}: محضّر ${fmt(x.prepared)} / مطلوب ${fmt(x.required)}`)}` : ''}`;
+      ${p.changed.length ? `<p><b>${p.changed.length}</b> صنف المطلوب بتاعه هيتغير</p>${list(p.changed, x => `${codeHtml(x.item)}: ${fmt(x.from)} ← ${fmt(x.to)}`)}` : ''}
+      ${p.removed.length ? `<p class="warn"><b>${p.removed.length}</b> صنف مش في الشيت الجديد (اللي اتخصم منه هيفضل بعلامة «اتشال»)</p>${list(p.removed, x => codeHtml(x.item))}` : ''}
+      ${p.over.length ? `<p class="warn"><b>${p.over.length}</b> صنف هيبقى زيادة عن المطلوب</p>${list(p.over, x => `${codeHtml(x.item)}: محضّر ${fmt(x.prepared)} / مطلوب ${fmt(x.required)}`)}` : ''}`;
     if (!(await confirmBox('استيراد شيت التحضير', body, 'تأكيد الاستيراد'))) return;
     await rpc('import_prep', { p_visit: visit.id, p_rows: parsed, p_apply: true });
     toast('اتستورد شيت التحضير', 'ok');
@@ -423,14 +482,14 @@
   // ------------------------------------------------------------------ location
   async function renderLocation(id, loc) {
     ensureChannel(id);
-    const visit = await loadVisit(id);
+    const [visit] = await Promise.all([loadVisit(id), loadLabels()]);
     const [{ data: plan, stale }, { data: sum }] = await Promise.all([
       cached(`plan:${id}:${loc}`, () => q(sb.from('v_plan').select('*').eq('visit_id', id).eq('location', loc))),
       cached('prep:' + id, () => q(sb.from('v_prep_summary').select('*').eq('visit_id', id))),
     ]);
     const byItem = Object.fromEntries(sum.map(r => [r.item, r]));
     const open = visit.status === 'open', canAct = open && state.online;
-    const rows = plan.filter(r => isAdmin() || +r.planned > 0 || +r.taken > 0)
+    const rows = plan.slice()
       .sort((a, b) => (a.done - b.done) || (+b.planned - +a.planned) || a.item.localeCompare(b.item));
     const toTakeTotal = plan.reduce((a, r) => a + +r.to_take, 0);
 
@@ -441,7 +500,7 @@
       ${rows.map(r => {
         const s = byItem[r.item] || {};
         return `<div class="card item ${r.done ? 'done' : ''}">
-          <div class="row between"><strong dir="ltr">${esc(r.item)}</strong>
+          <div class="row between"><strong>${codeHtml(r.item)}</strong>
             ${r.done ? '<span class="pill ok">✓ اتاخد</span>' : ''}${r.custom_qty !== null ? '<span class="pill">مخصص</span>' : ''}</div>
           <div class="grid4">
             <div><small>المتاح</small>${fmt(r.available)}</div>
@@ -468,7 +527,7 @@
         let over = [];
         try { over = JSON.parse(e.details || '[]'); } catch (_) {}
         const body = `<p>الكمية دي هتعدّي المطلوب:</p><ul class="lines">${over.map(o =>
-          `<li dir="ltr">${esc(o.item)}: مطلوب ${fmt(o.required)} · محضّر ${fmt(o.prepared)} · هتاخد ${fmt(o.qty)}</li>`).join('')}</ul><p>متأكد؟</p>`;
+          `<li dir="ltr">${codeHtml(o.item)}: مطلوب ${fmt(o.required)} · محضّر ${fmt(o.prepared)} · هتاخد ${fmt(o.qty)}</li>`).join('')}</ul><p>متأكد؟</p>`;
         if (!(await confirmBox('زيادة عن المطلوب', body, 'أيوه، خصم', true))) return false;
         await rpc(fn, { ...args, p_allow_over: true });
       }
@@ -482,7 +541,7 @@
       const qty = Number(inp.value);
       if (!(qty > 0)) return toast(ERR.INVALID_QTY, 'error');
       b.disabled = true;
-      try { if (await take('take_item', { p_visit: id, p_item: item, p_location: loc, p_qty: qty }, `اتخصم ${fmt(qty)} من ${item}`)) { delete inp.dataset.dirty; route(true); } }
+      try { if (await take('take_item', { p_visit: id, p_item: item, p_location: loc, p_qty: qty }, `اتخصم ${fmt(qty)} من ${lbl(item)}`)) { delete inp.dataset.dirty; route(true); } }
       catch (e) { toast(errMsg(e), 'error'); }
       b.disabled = false;
     }));
@@ -490,7 +549,7 @@
     const all = $app.querySelector('[data-takeall]');
     if (all) all.onclick = async () => {
       const items = plan.filter(r => +r.to_take > 0);
-      const body = `<ul class="lines">${items.map(r => `<li dir="ltr">${esc(r.item)} — ${fmt(r.to_take)}</li>`).join('')}</ul>`;
+      const body = `<ul class="lines">${items.map(r => `<li dir="ltr">${codeHtml(r.item)} — ${fmt(r.to_take)}</li>`).join('')}</ul>`;
       if (!(await confirmBox(`أخذ كل اللي متبقي من ${loc}؟`, body, 'تم الأخذ'))) return;
       all.disabled = true;
       try { if (await take('take_location', { p_visit: id, p_location: loc }, 'اتخصم اللوكيشن كله')) route(true); }
