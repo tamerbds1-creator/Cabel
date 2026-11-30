@@ -7,7 +7,7 @@
   window.sb = sb;
 
   const $app = document.getElementById('app');
-  const state = { session: null, profile: null, online: navigator.onLine, channel: null, channelVisit: null };
+  const state = { locq: '', session: null, profile: null, online: navigator.onLine, channel: null, channelVisit: null };
 
   // ------------------------------------------------------------------ helpers
   const ERR = {
@@ -231,7 +231,9 @@
       <div class="card"><div class="row between"><strong>التقدم الكلي</strong><span>${pct}%</span></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="muted small">${fmt(prep)} من ${fmt(req)}</div></div>
-      <ol class="stops">${stops.map(s => `<li><a class="card stop ${s.done ? 'done' : ''}" href="#/v/${visit.id}/loc/${enc(s.location)}">
+      <input id="locsearch" type="search" placeholder="بحث عن لوكيشن…" dir="ltr" autocomplete="off" value="${esc(state.locq || '')}">
+      <p id="locnone" class="muted" hidden></p>
+      <ol class="stops">${stops.map(s => `<li data-loc="${esc(String(s.location).toLowerCase().replace(/\s+/g, ''))}"><a class="card stop ${s.done ? 'done' : ''}" href="#/v/${visit.id}/loc/${enc(s.location)}">
         <span class="num">${s.done ? '✓' : s.stop_no}</span>
         <div class="grow"><strong dir="ltr">${esc(s.location)}</strong>
           <div class="muted small">${s.items_done}/${s.items_count} صنف · متبقي ${fmt(s.to_take_total)}</div></div>
@@ -310,6 +312,29 @@
   }
 
   function bindVisit(visit, tab) {
+    if (tab === 'route') {
+      const box = document.getElementById('locsearch');
+      if (box) {
+        const none = document.getElementById('locnone');
+        const apply = () => {
+          state.locq = box.value;
+          const v = box.value.trim().toLowerCase().replace(/\s+/g, '');
+          let shown = 0;
+          document.querySelectorAll('.stops li').forEach(li => { li.hidden = !!v && !li.dataset.loc.includes(v); if (!li.hidden) shown++; });
+          none.hidden = shown > 0;
+          // لوكيشن مش في خط السير: نقدر نفتحه برضه ونشوف اللي فيه
+          none.innerHTML = shown ? '' : `مفيش لوكيشن في خط السير بالاسم ده. <a class="link" href="#/v/${visit.id}/loc/${enc(box.value.trim().toUpperCase())}">افتح ${esc(box.value.trim().toUpperCase())}</a>`;
+        };
+        box.oninput = apply;
+        box.onkeydown = e => {
+          if (e.key !== 'Enter') return;
+          const vis = [...document.querySelectorAll('.stops li:not([hidden]) a')];
+          if (vis.length === 1) location.hash = vis[0].getAttribute('href').slice(1);
+          else if (!vis.length && box.value.trim()) location.hash = `/v/${visit.id}/loc/${enc(box.value.trim().toUpperCase())}`;
+        };
+        if (box.value) apply();
+      }
+    }
     if (tab === 'prep') {
       const search = document.getElementById('search');
       let f = 'all';

@@ -27,7 +27,9 @@
         for (let j = i + 1; j < row.length; j++) {
           const n = toNum(row[j]);
           // الكمية ممكن تيجي بالسالب (عجز)، فبناخدها من غير الإشارة. الصفر بيتجاهل.
-          if (n !== null) { const q = Math.round(Math.abs(n) * 1000) / 1000; if (q > 0) out.push({ item: cell, qty: q }); break; }
+          // الكمية = عدد البكر المطلوب. ممكن تيجي بالسالب (عجز) أو بكسر،
+          // فبناخدها من غير الإشارة ونقرّبها لفوق لأقرب بكرة كاملة (0.27 → 1، 66.68 → 67). الصفر بيتجاهل.
+          if (n !== null) { const q = Math.ceil(Math.abs(n) - 1e-6); if (q > 0) out.push({ item: cell, qty: q }); break; }
         }
         break;
       }
@@ -35,11 +37,13 @@
     return out;
   }
 
-  // شيت اللوكيشنات: الصف الأول عنوان. A = الكود، B = اللوكيشن، C = الكمية. PICK بيتجاهل.
+  // شيت اللوكيشنات: الصف الأول عنوان. A = الكود، B = اللوكيشن، C = طول البكرة بالمتر.
+  // كل سطر = بكرة واحدة، فالمتاح في اللوكيشن = عدد السطور (عدد البكر) مش مجموع الأمتار. PICK بيتجاهل.
   function parseStock(rows) {
     return rows.slice(1)
-      .map(r => ({ item: String(r[0] ?? '').trim(), location: String(r[1] ?? '').trim(), qty: toNum(r[2]) }))
-      .filter(r => r.item && r.location && r.qty !== null && r.qty > 0 && r.location.toUpperCase() !== 'PICK');
+      .map(r => ({ item: String(r[0] ?? '').trim(), location: String(r[1] ?? '').trim(), meters: toNum(r[2]) }))
+      .filter(r => r.item && r.location && r.meters !== null && r.meters > 0 && r.location.toUpperCase() !== 'PICK')
+      .map(r => ({ item: r.item, location: r.location, qty: 1 }));
   }
 
   const STATUS = { pending: 'لم يبدأ', partial: 'جزئي', complete: 'مكتمل', over: 'زيادة', removed: 'اتشال من الشيت' };
