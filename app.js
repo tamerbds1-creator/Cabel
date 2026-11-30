@@ -2,15 +2,17 @@
 (function () {
   const cfg = window.APP_CONFIG;
   const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false },
+    auth: { persistSession: true, autoRefreshToken: true },
   });
   window.sb = sb;
 
   const $app = document.getElementById('app');
-  const state = { online: navigator.onLine, channel: null, channelVisit: null };
+  const state = { session: null, profile: null, online: navigator.onLine, channel: null, channelVisit: null };
 
   // ------------------------------------------------------------------ helpers
   const ERR = {
+    NOT_ALLOWED: 'حسابك موقوف أو مش مسجل',
+    ADMIN_ONLY: 'العملية دي للمسؤول بس',
     VISIT_CLOSED: 'الزيارة دي منتهية وللقراءة بس',
     VISIT_NOT_FOUND: 'الزيارة مش موجودة',
     VISIT_NOT_OPEN: 'الزيارة مش مفتوحة',
@@ -22,14 +24,20 @@
     NOTHING_TO_TAKE: 'مفيش حاجة متبقية تتاخد من اللوكيشن ده',
     INVALID_QTY: 'الكمية لازم تكون أكبر من صفر',
     MORE_THAN_AVAILABLE: 'الكمية المخصصة أكبر من المتاح',
+    NOT_YOUR_OPERATION: 'تقدر تلغي عملياتك إنت بس',
     ALREADY_CANCELLED: 'العملية دي اتلغت قبل كده',
     CANNOT_CANCEL_CANCEL: 'مينفعش تلغي عملية إلغاء',
     BATCH_NOT_FOUND: 'العملية مش موجودة',
     NAME_REQUIRED: 'اكتب اسم الزيارة',
+    CANNOT_DISABLE_SELF: 'مينفعش توقف حسابك إنت',
+    USERNAME_TAKEN: 'اسم المستخدم ده موجود قبل كده',
+    INVALID_USERNAME: 'اسم المستخدم: حروف إنجليزي صغيرة وأرقام بس (2–32)',
+    INVALID_PIN: 'الرقم السري لازم يكون من 4 لـ 6 أرقام',
   };
   function errMsg(e) {
     const code = String(e?.message || e?.error || e || '').trim();
     if (ERR[code]) return ERR[code];
+    if (/Invalid login credentials/i.test(code)) return 'اسم المستخدم أو الرقم السري غلط';
     if (/Failed to fetch|NetworkError|network/i.test(code)) return 'مفيش اتصال بالسيرفر';
     return code || 'حصل خطأ';
   }
@@ -37,7 +45,7 @@
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
-  const isAdmin = () => true; // من غير تسجيل دخول: الكل يقدر يعمل كل حاجة
+  const isAdmin = () => state.profile?.role === 'admin';
   const enc = encodeURIComponent;
 
   function toast(msg, kind = 'info') {
@@ -102,10 +110,41 @@
   $app.addEventListener('input', e => { if (e.target.dataset?.key) e.target.dataset.dirty = '1'; });
 
   function header(title, back) {
+    const p = state.profile;
     return `<header class="top">
       ${back ? `<a class="back" href="${back}" aria-label="رجوع">→</a>` : '<span class="brand">◎</span>'}
       <h1>${esc(title)}</h1>
+      <div class="who"><span>${esc(p?.display_name || '')}${isAdmin() ? ' · مسؤول' : ''}</span>
+      <button class="link" data-logout>خروج</button></div>
     </header>`;
+  }
+
+  // ------------------------------------------------------------------ auth
+  function renderLogin(msg) {
+    $app.innerHTML = `<section class="login">
+      <div class="logo">◎</div><h1>تحضير الكابلات</h1>
+      <form id="lf" class="card stack" autocomplete="on">
+        <label>اسم المستخدم<input name="u" autocapitalize="none" autocomplete="username" required dir="ltr"></label>
+        <label>الرقم السري<input name="p" type="password" inputmode="numeric" pattern="\\d{4,6}" autocomplete="current-password" required dir="ltr"></label>
+        <button class="btn primary big">دخول</button>
+        <p class="error" ${msg ? '' : 'hidden'}>${esc(msg || '')}</p>
+      </form></section>`;
+    document.getElementById('lf').onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target, btn = f.querySelector('button');
+      btn.disabled = true;
+      const { error } = await sb.auth.signInWithPassword({
+        email: f.u.value.trim().toLowerCase() + '@' + cfg.EMAIL_DOMAIN,
+        password: 'cp-' + f.p.value.trim(),
+      });
+      btn.disabled = false;
+      if (error) renderLogin(errMsg(error));
+    };
+  }
+
+  async function loadProfile() {
+    const r = await cached('profile', () => q(sb.from('profiles').select('*').eq('id', state.session.user.id).single()));
+    state.profile = r.data;
   }
 
   // ------------------------------------------------------------------ realtime
@@ -139,7 +178,8 @@
       ${isAdmin() ? `<form id="nv" class="card row gap wrap">
           <input name="name" placeholder="اسم الزيارة الجديدة" required>
           <input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}">
-          <button class="btn primary">+ زيارة جديدة</button></form>` : ''}
+          <button class="btn primary">+ زيارة جديدة</button></form>
+          <a class="link" href="#/users">إدارة المستخدمين ←</a>` : ''}
       <h2>شغالة</h2>${open.map(card).join('') || '<p class="muted">مفيش زيارات شغالة</p>'}
       ${closed.length ? `<h2>الأرشيف</h2>${closed.map(card).join('')}` : ''}
     </section>`;
@@ -222,15 +262,16 @@
     const { data: log, stale } = await cached('log:' + visit.id,
       () => q(sb.from('v_log').select('*').eq('visit_id', visit.id).order('created_at', { ascending: false })));
     if (!log.length) return '<p class="muted">لسه مفيش عمليات.</p>';
-    const open = visit.status === 'open';
+    const me = state.profile.id, open = visit.status === 'open';
     return `${stale ? '<p class="muted small">نسخة محفوظة</p>' : ''}` + log.map(b => {
       const cancelled = !!b.cancelled_by_batch, isCancel = b.kind === 'cancel';
-      const canCancel = open && !isCancel && !cancelled;
+      const canCancel = open && !isCancel && !cancelled && (b.user_id === me || isAdmin());
       return `<div class="card log ${cancelled ? 'cancelled' : ''} ${isCancel ? 'is-cancel' : ''}">
         <div class="row between"><strong>${isCancel ? 'إلغاء عملية' : b.batch_location ? 'أخذ لوكيشن كامل ' + esc(b.batch_location) : 'أخذ'}</strong>
           <span class="muted small">${new Date(b.created_at).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
+        <div class="muted small">${esc(b.user_name)}</div>
         <ul class="lines">${b.lines.map(l => `<li><span dir="ltr">${esc(l.item)}</span> · <span dir="ltr">${esc(l.location)}</span> · <b>${fmt(l.qty)}</b></li>`).join('')}</ul>
-        ${cancelled ? `<div class="small warn">اتلغت ${new Date(b.cancelled_at).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}</div>` : ''}
+        ${cancelled ? `<div class="small warn">اتلغت بواسطة ${esc(b.cancelled_by_name)}</div>` : ''}
         ${canCancel ? `<button class="btn ghost small" data-cancel="${b.batch_id}">إلغاء العملية</button>` : ''}
       </div>`;
     }).join('');
@@ -444,6 +485,59 @@
     $app.querySelectorAll('[data-uncustom]').forEach(b => (b.onclick = () => setCustom(b.dataset.uncustom, null)));
   }
 
+  // ------------------------------------------------------------------ users (admin)
+  async function renderUsers() {
+    ensureChannel(null);
+    if (!isAdmin()) { location.hash = '#/'; return; }
+    const users = await q(sb.from('profiles').select('*').order('display_name'));
+    $app.innerHTML = header('المستخدمين', '#/') + `<section class="pad stack">
+      <form id="nu" class="card stack">
+        <h3>مستخدم جديد</h3>
+        <label>الاسم<input name="display_name" required></label>
+        <label>اسم المستخدم (إنجليزي)<input name="username" required dir="ltr" autocapitalize="none" pattern="[a-zA-Z0-9_.\\-]{2,32}"></label>
+        <label>الرقم السري (4–6 أرقام)<input name="pin" required dir="ltr" inputmode="numeric" pattern="\\d{4,6}"></label>
+        <label>الدور<select name="role"><option value="executor">منفذ</option><option value="admin">مسؤول</option></select></label>
+        <button class="btn primary">إنشاء</button>
+      </form>
+      ${users.map(u => `<div class="card user ${u.active ? '' : 'off'}">
+        <div class="row between"><div><strong>${esc(u.display_name)}</strong>
+          <div class="muted small" dir="ltr">${esc(u.username)}</div></div>
+          <span class="pill">${u.role === 'admin' ? 'مسؤول' : 'منفذ'}${u.active ? '' : ' · موقوف'}</span></div>
+        ${u.id !== state.profile.id ? `<div class="row gap wrap">
+          <button class="btn ghost small" data-pin="${u.id}">تغيير الرقم السري</button>
+          <button class="btn ghost small" data-active="${u.id}" data-v="${!u.active}">${u.active ? 'إيقاف' : 'تفعيل'}</button>
+        </div>` : ''}</div>`).join('')}
+    </section>`;
+
+    const call = async body => {
+      const { data, error } = await sb.functions.invoke('admin-users', { body });
+      if (error) {
+        let code = error.message;
+        try { code = (await error.context.json()).error || code; } catch (_) {}
+        throw new Error(code);
+      }
+      return data;
+    };
+    document.getElementById('nu').onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await call({ action: 'create', display_name: f.display_name.value.trim(), username: f.username.value.trim().toLowerCase(), pin: f.pin.value.trim(), role: f.role.value });
+        toast('اتعمل الحساب', 'ok'); renderUsers();
+      } catch (err) { toast(errMsg(err), 'error'); }
+    };
+    $app.querySelectorAll('[data-pin]').forEach(b => (b.onclick = async () => {
+      const pin = prompt('الرقم السري الجديد (4–6 أرقام):');
+      if (!pin) return;
+      try { await call({ action: 'reset_pin', user_id: b.dataset.pin, pin: pin.trim() }); toast('اتغير الرقم السري', 'ok'); }
+      catch (err) { toast(errMsg(err), 'error'); }
+    }));
+    $app.querySelectorAll('[data-active]').forEach(b => (b.onclick = async () => {
+      try { await rpc('set_user_active', { p_user: b.dataset.active, p_active: b.dataset.v === 'true' }); renderUsers(); }
+      catch (err) { toast(errMsg(err), 'error'); }
+    }));
+  }
+
   // ------------------------------------------------------------------ router
   let routing = false, again = false;
   async function route(keepInputs) {
@@ -452,13 +546,17 @@
     const snap = keepInputs ? snapshotInputs() : null;
     const y = window.scrollY;
     try {
+      if (!state.session) { ensureChannel(null); renderLogin(); return; }
+      if (!state.profile) await loadProfile();
+      if (!state.profile?.active) { renderLogin('حسابك موقوف'); return; }
       const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
       if (parts[0] === 'v' && parts[1] && parts[2] === 'loc' && parts[3]) await renderLocation(parts[1], parts[3]);
       else if (parts[0] === 'v' && parts[1]) await renderVisit(parts[1], parts[2]);
+      else if (parts[0] === 'users') await renderUsers();
       else await renderVisits();
       if (snap) { restoreInputs(snap); window.scrollTo(0, y); }
     } catch (e) {
-      $app.innerHTML = header('خطأ', '#/') + `<section class="pad"><p class="error">${esc(errMsg(e))}</p>
+      $app.innerHTML = (state.profile ? header('خطأ', '#/') : '') + `<section class="pad"><p class="error">${esc(errMsg(e))}</p>
         <button class="btn" onclick="location.reload()">إعادة المحاولة</button></section>`;
     } finally {
       routing = false;
@@ -466,17 +564,28 @@
     }
   }
 
+  document.addEventListener('click', async e => {
+    if (e.target.closest('[data-logout]')) {
+      await sb.auth.signOut();
+      try { Object.keys(localStorage).filter(k => k.startsWith('c:')).forEach(k => localStorage.removeItem(k)); } catch (_) {}
+    }
+  });
+
   function setOnline(v) {
     state.online = v;
     document.getElementById('offline').hidden = v;
-    route(true);
+    if (state.session) route(true);
   }
   window.addEventListener('online', () => setOnline(true));
   window.addEventListener('offline', () => setOnline(false));
   document.getElementById('offline').hidden = state.online;
 
   window.addEventListener('hashchange', () => route(false));
-  route(false);
+  sb.auth.onAuthStateChange((event, session) => {
+    const changed = (session?.user?.id || null) !== (state.session?.user?.id || null);
+    state.session = session;
+    if (changed || event === 'INITIAL_SESSION') { state.profile = null; route(false); }
+  });
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
