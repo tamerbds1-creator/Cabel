@@ -70,6 +70,33 @@
     });
   }
 
+  // «فين الصنف ده؟»: كل اللوكيشنات اللي فيها الصنف
+  async function whereIs(visit, item) {
+    let rows, stale = false;
+    try {
+      rows = await q(sb.from('v_plan').select('*').eq('visit_id', visit.id).eq('item', item));
+    } catch (e) {
+      // مفيش نت: من آخر نسخة محفوظة لخط السير
+      const c = await cached('planall:' + visit.id, () => { throw e; });
+      rows = c.data.filter(r => r.item === item); stale = true;
+    }
+    rows.sort((a, b) => b.planned - a.planned || b.available - a.available || a.location.localeCompare(b.location));
+    const m = document.getElementById('modal');
+    m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="فين الصنف ده؟">
+      <h3>فين الصنف ده؟</h3><div class="row gap" dir="ltr">${codeHtml(item)}</div>
+      ${stale ? '<p class="muted small">نسخة محفوظة</p>' : ''}
+      <div class="stack">${rows.map(r => `<a class="card where" href="#/v/${visit.id}/loc/${enc(r.location)}">
+        <strong dir="ltr">${esc(r.location)}</strong>
+        <span class="muted small">متاح <b>${fmt(r.available)}</b> · هتاخد <b>${fmt(r.planned)}</b> · اتاخد <b>${fmt(r.taken)}</b></span></a>`).join('')
+        || '<p class="muted">الصنف ده مش موجود في أي لوكيشن في الزيارة دي.</p>'}</div>
+      <button class="btn" data-no>إغلاق</button></div>`;
+    m.hidden = false;
+    const close = () => { m.hidden = true; m.innerHTML = ''; window.removeEventListener('hashchange', close); };
+    window.addEventListener('hashchange', close);
+    m.querySelector('[data-no]').onclick = close;
+    m.onclick = e => { if (e.target === m) close(); };
+  }
+
   async function q(builder) {
     const { data, error } = await builder;
     if (error) throw error;
@@ -101,7 +128,7 @@
     state.labelsLoaded = true;
   }
   const lbl = code => state.labels[code] || code;
-  const codeHtml = code => `<span class="code" dir="ltr">${esc(lbl(code))}</span>`;
+  const codeHtml = code => `${Codes.swatch(code)}<span class="code" dir="ltr">${esc(lbl(code))}</span>`;
   async function saveLabels(names) {
     const uniq = [...new Set(names.map(n => String(n).trim()).filter(Boolean))];
     if (!uniq.length) return;
@@ -304,13 +331,17 @@
     rows.forEach(r => (counts[r.status] = (counts[r.status] || 0) + 1));
     const filters = [['all', 'الكل', rows.length], ...Object.entries(Excel.STATUS).map(([k, t]) => [k, t, counts[k] || 0])]
       .filter(f => f[0] === 'all' || f[2]);
+    if (state.prep?.visit !== visit.id) state.prep = { visit: visit.id, open: true, f: 'all', s: '', fam: '', size: '', c1: '', mix: '' };
+    if (!filters.some(x => x[0] === state.prep.f)) state.prep.f = 'all';
     return `${stale ? '<p class="muted small">نسخة محفوظة</p>' : ''}
-      <input id="search" type="search" placeholder="بحث عن صنف…" dir="ltr">
-      <div class="chips">${filters.map(([k, t, n]) => `<button class="chip ${k === 'all' ? 'on' : ''}" data-f="${k}">${t} <b>${n}</b></button>`).join('')}</div>
+      <input id="search" type="search" placeholder="بحث عن صنف…" dir="ltr" value="${esc(state.prep.s)}">
+      <div id="picker" class="picker"></div>
+      <div class="chips">${filters.map(([k, t, n]) => `<button class="chip ${k === state.prep.f ? 'on' : ''}" data-f="${k}">${t} <b>${n}</b></button>`).join('')}</div>
+      <p id="prepcount" class="muted small" aria-live="polite"></p>
       <div class="table" id="prep">
         <div class="tr th"><span>الصنف</span><span>مطلوب</span><span>محضّر</span><span>متبقي</span></div>
-        ${rows.map(r => `<div class="tr" data-s="${r.status}" data-i="${esc(lbl(r.item).toLowerCase())}">
-          <span class="item">${codeHtml(r.item)} <i class="dot ${r.status}" title="${Excel.STATUS[r.status]}"></i></span>
+        ${rows.map(r => `<div class="tr" data-s="${r.status}" data-i="${esc(lbl(r.item).toLowerCase())}" data-code="${esc(r.item)}">
+          <button class="item" title="فين الصنف ده؟">${codeHtml(r.item)} <i class="dot ${r.status}" title="${Excel.STATUS[r.status]}"></i></button>
           <span>${fmt(r.required)}</span><span>${fmt(r.prepared)}</span>
           <span class="${+r.over ? 'warn' : ''}">${+r.over ? '+' + fmt(r.over) : fmt(r.remaining)}</span></div>`).join('')}
       </div>`;
@@ -393,18 +424,68 @@
       }
     }
     if (tab === 'prep') {
-      const search = document.getElementById('search');
-      let f = 'all';
+      const search = document.getElementById('search'), picker = document.getElementById('picker'), P = state.prep;
+      const rows = [...document.querySelectorAll('#prep .tr[data-s]')].map(el => ({ el, c: Codes.parse(el.dataset.code) }));
+      const uniq = (list, k) => [...new Set(list.map(r => r.c[k]).filter(Boolean))].sort();
+
+      // اللوحة بتعرض بس العائلات والمقاسات والألوان الموجودة في الزيارة
+      const drawPicker = () => {
+        const known = rows.filter(r => r.c);
+        const fams = Codes.families.filter(f => known.some(r => r.c.fam === f));
+        if (!fams.includes(P.fam)) P.fam = '';
+        const inFam = known.filter(r => r.c.fam === P.fam), sizes = P.fam ? uniq(inFam, 'size') : [];
+        if (sizes.length === 1) P.size = sizes[0];
+        if (!sizes.includes(P.size)) P.size = '';
+        const inSize = inFam.filter(r => r.c.size === P.size), colors = P.size ? uniq(inSize, 'c1') : [];
+        if (!colors.includes(P.c1)) P.c1 = '';
+        const inColor = inSize.filter(r => r.c.c1 === P.c1), mixes = P.c1 ? uniq(inColor, 'c2') : [];
+        if (P.mix && P.mix !== 'solid' && !mixes.includes(P.mix)) P.mix = '';
+        const btn = (k, v, text, bg, fg) => `<button class="pk ${P[k] === v ? 'on' : ''}" data-k="${k}" data-v="${esc(v)}" aria-pressed="${P[k] === v}" style="background:${bg};color:${fg}">${P[k] === v && (k === 'c1' || k === 'mix') ? '✓ ' : ''}${text}</button>`;
+        const line = (label, html, cls = '') => `<div class="pkrow ${cls}" dir="ltr" role="group" aria-label="${label}">${html}</div>`;
+        const chosen = [P.fam, P.size, P.c1 + (P.mix === 'solid' ? ' سادة' : P.mix ? '-' + P.mix : '')].filter(Boolean).join(' ');
+        const scroll = [...picker.querySelectorAll('.pkrow')].map(x => x.scrollLeft);
+        picker.innerHTML = !fams.length ? '' : `<div class="row between">
+            <button class="pkhead" data-toggle aria-expanded="${P.open}">لوحة الاختصارات السريعة: ${P.open ? '' : `${chosen ? `<bdi>${esc(chosen)}</bdi>` : ''} ▾`}</button>
+            ${chosen ? '<button class="pkhead" data-reset aria-label="مسح الاختيار"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg></button>' : ''}</div>
+          ${P.open ? line('العائلة', fams.map(f => btn('fam', f, f, ...Codes.fam(f))).join(''), 'fams')
+            + (sizes.length ? line('المقاس', sizes.map(z => btn('size', z, z, '#00b0ff', '#fff')).join(''), 'sizes') : '')
+            + (colors.length ? line('اللون', colors.map(c => btn('c1', c, esc(c), ...Codes.color(c))).join('')) : '')
+            + (mixes.length ? `<div class="pkmix"><p>اختصارات المكس للون (<bdi>${esc(P.c1)}</bdi>):</p>` + line('المكس', (inColor.some(r => !r.c.c2) ? btn('mix', 'solid', esc(P.c1), ...Codes.color(P.c1)) : '')
+              + mixes.map(c => btn('mix', c, `<b>${esc(P.c1)} -<span style="color:${Codes.color(c)[0]}">${esc(c)}</span></b>`, Codes.paint(P.c1, c), '#000')).join('')) + '</div>' : '') : ''}`;
+        picker.querySelectorAll('.pkrow').forEach((x, i) => (x.scrollLeft = scroll[i] || 0));
+      };
       const apply = () => {
         const s = search.value.trim().toLowerCase().replace(/\s+/g, '');
-        document.querySelectorAll('#prep .tr[data-s]').forEach(r => {
-          r.hidden = !((f === 'all' || r.dataset.s === f) && r.dataset.i.replace(/\s+/g, '').includes(s));
+        P.s = search.value;
+        let shown = 0;
+        rows.forEach(({ el, c }) => {
+          const pick = !P.fam || (c && c.fam === P.fam && (!P.size || c.size === P.size) && (!P.c1 || c.c1 === P.c1)
+            && (!P.mix || c.c2 === (P.mix === 'solid' ? '' : P.mix)));
+          const ok = pick && (P.f === 'all' || el.dataset.s === P.f) && el.dataset.i.replace(/\s+/g, '').includes(s);
+          el.hidden = !ok; if (ok) shown++;
         });
+        document.getElementById('prepcount').textContent = !rows.length ? '' : shown ? `ظاهر ${shown} من ${rows.length} — دوس على الصنف تعرف هو فين` : 'مفيش أصناف بالاختيار ده';
       };
       search.oninput = apply;
-      document.querySelectorAll('.chip').forEach(b => (b.onclick = () => {
-        f = b.dataset.f; document.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b)); apply();
+      document.querySelectorAll('[data-f]').forEach(b => (b.onclick = () => {
+        P.f = b.dataset.f; document.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); apply();
       }));
+      picker.onclick = e => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        if ('toggle' in b.dataset) P.open = !P.open;
+        else if ('reset' in b.dataset) P.fam = P.size = P.c1 = P.mix = '';
+        else {
+          const { k, v } = b.dataset, order = ['fam', 'size', 'c1', 'mix'];
+          P[k] = P[k] === v ? '' : v; // دوسة تانية بتلغي الاختيار
+          order.slice(order.indexOf(k) + 1).forEach(x => (P[x] = ''));
+          // اختيار لون بيحدد السادة على طول؛ دوسة على السادة تاني بتعرض اللون بكل المكس بتاعه
+          if (k === 'c1' && P.c1 && rows.some(r => r.c && r.c.fam === P.fam && r.c.size === P.size && r.c.c1 === P.c1 && !r.c.c2)) P.mix = 'solid';
+        }
+        drawPicker(); apply();
+      };
+      rows.forEach(({ el }) => (el.onclick = () => whereIs(visit, el.dataset.code).catch(e => toast(errMsg(e), 'error'))));
+      drawPicker(); apply();
     }
 
     $app.querySelectorAll('[data-cancel]').forEach(b => (b.onclick = async () => {

@@ -1,6 +1,6 @@
 // بيحفظ ملفات الموقع عشان يفتح من غير نت (البيانات نفسها بتتحفظ في app.js)
-const CACHE = 'cable-prep-v10';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'excel.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png',
+const CACHE = 'cable-prep-v11';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'codes.js', 'excel.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'];
 

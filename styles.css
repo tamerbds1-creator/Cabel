@@ -147,3 +147,30 @@ label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
 .tr { grid-template-columns: 2.4fr 1fr 1fr 1fr; }
 .stop.low { opacity: .75; }
 .stop.low .num { background: var(--line); color: var(--muted); }
+
+/* علامة لون الصنف */
+.sw { display: inline-flex; flex: none; width: 18px; height: 14px; border: 1px solid #888; border-radius: 3px; overflow: hidden; vertical-align: middle; margin: 0 4px; }
+.sw > i { flex: 1; } .sw > i:first-child { flex: none; width: 5px; }
+.tr { grid-template-columns: 3.6fr 1fr 1fr 1fr; }
+.tr[data-code] { cursor: pointer; }
+.tr button.item { font: inherit; font-weight: 500; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; gap: 3px; }
+.tr .item .sw { margin: 0; width: 16px; }
+#prep .tr { gap: 4px; padding-inline: 10px; }
+
+/* لوحة الاختيار السريع */
+.picker { background: #263238; color: #fff; border-radius: var(--radius); padding: 8px 10px; display: grid; gap: 8px; min-width: 0; }
+.picker:empty { display: none; }
+.pkhead { font: inherit; font-weight: 500; color: inherit; background: none; border: 0; min-height: 36px; padding: 0 4px; cursor: pointer; }
+.pkhead { color: #80cbc4; } .pkhead[data-reset] { color: #fff; display: grid; place-items: center; min-width: 44px; }
+.pkhead bdi { color: #ffeb3b; margin-inline-start: 6px; }
+.pkrow { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }
+.pk { font: inherit; font-weight: 700; font-size: 14px; flex: 1 0 auto; min-width: 48px; min-height: 44px; padding: 4px 10px; border: 1px solid #cfd8dc; border-radius: 8px; white-space: nowrap; cursor: pointer; }
+.pk.on { outline: 3px solid #00e5ff; outline-offset: -1px; }
+.pk b { background: rgba(255,255,255,.8); border-radius: 5px; padding: 3px 6px; }
+.where { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.pkrow.fams { gap: 4px; }
+.fams .pk { flex: 1 1 0; min-width: 0; padding: 0; font-size: clamp(9.5px, 2.8vw, 14px); }
+.sizes .pk { font-size: 17px; }
+.fams .pk.on, .sizes .pk.on { outline-color: #fff; }
+.pkmix { background: #37474f; border-radius: 10px; padding: 8px; min-width: 0; }
+.pkmix p { margin: 0 0 6px; color: #ffeb3b; font-weight: 500; font-size: 14px; }
